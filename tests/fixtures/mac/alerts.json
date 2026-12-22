@@ -1,0 +1,53 @@
+{
+  "items": [
+    {
+      "id": 2,
+      "app": "okimono",
+      "app_name": "Okimono",
+      "sent_at": "2026-01-02T07:00:01Z",
+      "title": "Problem: the mail failed",
+      "body": "",
+      "link": null,
+      "read": false,
+      "banner": false,
+      "tone": "bad"
+    },
+    {
+      "id": 1,
+      "app": "sleeper",
+      "app_name": "Sleeper",
+      "sent_at": "2026-01-02T07:00:01Z",
+      "title": "New deal: a sample card",
+      "body": "£140 · ends 21:00",
+      "link": "https://shop.example/1",
+      "read": false,
+      "banner": true,
+      "tone": "ok"
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "per_page": 50,
+  "total": 2,
+  "unread": 2,
+  "latest": 2,
+  "apps": [
+    {
+      "key": "sleeper",
+      "unread": 1,
+      "name": "Sleeper",
+      "light": "#0a6870",
+      "dark": "#3fb5bf",
+      "glyph": "moon"
+    },
+    {
+      "key": "okimono",
+      "unread": 1,
+      "name": "Okimono",
+      "light": "#b0147a",
+      "dark": "#f472c8",
+      "glyph": "toy-brick"
+    }
+  ],
+  "notices": []
+}
