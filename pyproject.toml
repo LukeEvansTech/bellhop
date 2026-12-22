@@ -1,0 +1,10 @@
+[project]
+name = "bellhop"
+version = "0.1.0"
+description = "One inbox for the alerts a family of self-hosted apps sends."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
