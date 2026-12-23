@@ -207,8 +207,9 @@ def create_app(  # pylint: disable=too-many-statements
             "unread": sum(store.unread(db).values()),
         },
         what="When the app that has waited longest last answered.",
+        db=db,
     )
-    api.mount(app, name="bellhop", version=c.version, db=db, ledger=False)
+    api.mount(app, name="bellhop", version=c.version, db=db, ledger=False, common=c)
     if start_collecting:
         collect.start(db, s)
     return app
