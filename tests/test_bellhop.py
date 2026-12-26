@@ -281,3 +281,32 @@ def test_a_number_too_big_for_the_database_is_refused(app):
     assert app.web.post(f"/alerts/{big}/open").status_code == 422
     assert app.web.post("/api/v1/alerts/read", json={"up_to": big, "app": ""}).status_code == 422
     assert app.web.get(f"/api/v1/alerts?page={big}").status_code == 400
+
+
+@pytest.mark.parametrize("change", ["insert", "read", "retry"])
+def test_arrivals_walk_unread_ids_even_when_the_inbox_moves(app, estate, change):
+    app.round()
+    for n in range(1, 101):
+        estate.alert(
+            "sleeper", f"alert {n}", sent_at="2026-01-02T07:00:00Z", tone="bad" if n == 50 else "ok"
+        )
+    app.round()
+    path = "?unread=true&after=0&before="
+    first = app.get(path + str(2**63 - 1))
+    assert first["latest"] == 100 and first["next_before"] == 51
+    if change == "read":
+        assert app.web.post("/api/v1/alerts/100/read", json={"read": True}).status_code == 204
+    else:
+        estate.alert(
+            "sleeper", "alert 50" if change == "retry" else "later", sent_at="2026-01-02T08:00:00Z"
+        )
+        app.round()
+    second = app.get(path + str(first["next_before"]))
+    assert second["next_before"] == 0
+    assert [a["id"] for a in first["items"] + second["items"]] == list(range(100, 0, -1))
+    assert titles(app.get("?unread=true&after=100")) == (["later"] if change == "insert" else [])
+
+
+@pytest.mark.parametrize("before", [0, -1, 2**63, "bad"])
+def test_invalid_arrival_boundary(app, before):
+    assert app.web.get(f"/api/v1/alerts?before={before}").status_code == 422

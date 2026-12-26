@@ -159,16 +159,22 @@ def create_app(  # pylint: disable=too-many-statements
         app: str = "",
         q: str = "",
         after: int = Query(0, lt=TOO_BIG),
+        before: int | None = Query(None, gt=0, lt=TOO_BIG),
     ):
-        number = api.page_number(request)
+        number = 1 if before is not None else api.page_number(request)
         rows, total, latest = store.listed(
-            db, unread=unread, app=app, q=q.strip(), after=after, page=number
+            db, unread=unread, app=app, q=q.strip(), after=after, page=number, before=before
         )
         counts = store.unread(db)
         return {
             **api.paged([alert(r) for r in rows], number, total, store.PER_PAGE),
             "unread": sum(counts.values()),
             "latest": latest,
+            **(
+                {"next_before": rows[-1]["id"] if total > len(rows) else 0}
+                if before is not None
+                else {}
+            ),
             "apps": [
                 {"key": key, "unread": counts.get(key, 0), **design.IDENTITIES[key]}
                 for key in s.apps
