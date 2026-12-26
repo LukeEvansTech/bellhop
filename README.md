@@ -54,3 +54,12 @@ Bellhop has no sign-in of its own. Put it behind one.
 | `POST /api/v1/alerts/read`      | Marks all read: `{"up_to": <latest>, "app": ""}`                                                                    |
 
 `tests/fixtures/mac/alerts.json` is a real answer, and a test holds the route to it.
+
+
+### Polling for new alerts
+
+For banners, request `/api/v1/alerts?unread=true&after=<last seen id>&before=9223372036854775807`.
+With `before`, each page is in descending arrival ID order. Repeat with the same `after` and the
+returned `next_before` until it is zero. Only then save the **first** page's `latest` for the next
+poll. Later arrivals have higher IDs and wait for that poll. Without `before`, inbox pages retain
+their usual sent-time order and page numbers.

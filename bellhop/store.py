@@ -140,21 +140,35 @@ def silent(db: DB, apps: Iterable[str], minutes: int = 10) -> list[dict[str, Any
 
 
 def listed(
-    db: DB, *, unread: bool = False, app: str = "", q: str = "", after: int = 0, page: int = 1
+    db: DB,
+    *,
+    unread: bool = False,
+    app: str = "",
+    q: str = "",
+    after: int = 0,
+    page: int = 1,
+    before: int | None = None,
 ) -> tuple[list, int, int]:
     """One page of alerts, newest first, how many match in all, and the newest id there was as they
     were read. ``after`` keeps to what arrived since that id, however long ago it was sent."""
     where = (
         "(? = 0 OR read IS NULL) AND (? = '' OR app = ?) AND id > ? AND found(?, title, body, app)"
     )
-    args = (int(unread), app, app, after, q)
+    args: tuple = (int(unread), app, app, after, q)
+    # Arrival polls walk immutable ids. Even a retry moving an unread alert to
+    # a new sent time cannot move it across this boundary.
+    order = "sent DESC, id DESC"
+    if before is not None:
+        where += " AND id < ?"
+        args = (*args, before)
+        order = "id DESC"
     with db.tx() as c:
         c.execute("BEGIN")  # one moment for all three: an alert stored between them would be lost
         latest = c.execute("SELECT COALESCE(MAX(id), 0) FROM alerts").fetchone()[0]
         total = c.execute(f"SELECT COUNT(*) FROM alerts WHERE {where}", args).fetchone()[0]  # nosec
         rows = c.execute(
             f"SELECT * FROM alerts WHERE {where}"  # nosec B608 - a constant
-            " ORDER BY sent DESC, id DESC LIMIT ? OFFSET ?",
+            f" ORDER BY {order} LIMIT ? OFFSET ?",
             (*args, PER_PAGE, (page - 1) * PER_PAGE),
         ).fetchall()
     return rows, total, latest
