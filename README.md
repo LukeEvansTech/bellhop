@@ -22,8 +22,11 @@ one answers `GET /api/v1/notifications`. The apps are not told about Bellhop and
 ```sh
 pip install -r requirements.txt
 python scripts/demo.py        # invented alerts, on http://127.0.0.1:8099
-python -m bellhop             # the real thing, on port 8080
+python -m bellhop serve       # the real thing, on http://127.0.0.1:8080
 ```
+
+`serve` listens on the loopback address unless `--host` names another, as in `--host 0.0.0.0` for
+every interface; the container image already passes that.
 
 ## Settings
 
