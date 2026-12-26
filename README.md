@@ -55,7 +55,6 @@ Bellhop has no sign-in of its own. Put it behind one.
 
 `tests/fixtures/mac/alerts.json` is a real answer, and a test holds the route to it.
 
-
 ### Polling for new alerts
 
 For banners, request `/api/v1/alerts?unread=true&after=<last seen id>&before=9223372036854775807`.
