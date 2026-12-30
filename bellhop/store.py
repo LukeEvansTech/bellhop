@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS alerts_sent ON alerts (sent DESC, id DESC);
 CREATE INDEX IF NOT EXISTS alerts_unread ON alerts (app) WHERE read IS NULL;
+CREATE INDEX IF NOT EXISTS alerts_tried
+    ON alerts (app, title, link, (priority IS NULL), id DESC);
 CREATE TABLE IF NOT EXISTS apps (
     app TEXT PRIMARY KEY,
     since TEXT,
@@ -65,7 +67,7 @@ def keep(db: DB, app: str, alerts: Iterable[dict[str, Any]]) -> int:
         for a in sorted(alerts, key=lambda a: a["id"]):  # oldest first, so ids rise with time
             priority = a.get("priority", 0)  # an app on an older fieldkit does not say
             seen = first or priority is None
-            if _tried_again(c, app, a):
+            if _tried_again(c, app, a, priority is None):
                 continue
             added += c.execute(
                 "INSERT INTO alerts"
@@ -92,13 +94,15 @@ def keep(db: DB, app: str, alerts: Iterable[dict[str, Any]]) -> int:
     return added
 
 
-def _tried_again(c: sqlite3.Connection, app: str, a: dict[str, Any]) -> bool:
+def _tried_again(c: sqlite3.Connection, app: str, a: dict[str, Any], mail: bool) -> bool:
     """An app sends an alert that reached nobody again on its next sweep, as a new one. Here it is
-    still the one alert, told and read once: the row kept takes the later try's place in time."""
+    still the one alert, told and read once: the row kept takes the later try's place in time.
+    A mail and a phone alert are never tries of each other: a mail's row is already read."""
     row = c.execute(
         "SELECT id, sent, failed FROM alerts WHERE app = ? AND title = ? AND link IS ?"
-        " AND NOT (their_id = ? AND sent = ?) ORDER BY id DESC LIMIT 1",
-        (app, a["title"], _web(a["link"]), a["id"], a["sent_at"]),
+        " AND (priority IS NULL) = ? AND NOT (their_id = ? AND sent = ?)"
+        " ORDER BY id DESC LIMIT 1",
+        (app, a["title"], _web(a["link"]), mail, a["id"], a["sent_at"]),
     ).fetchone()
     if not row or not row["failed"]:
         return False
@@ -151,23 +155,28 @@ def listed(
 ) -> tuple[list, int, int]:
     """One page of alerts, newest first, how many match in all, and the newest id there was as they
     were read. ``after`` keeps to what arrived since that id, however long ago it was sent."""
-    where = (
-        "(? = 0 OR read IS NULL) AND (? = '' OR app = ?) AND id > ? AND found(?, title, body, app)"
-    )
-    args: tuple = (int(unread), app, app, after, q)
+    # Only the filters in use: SQLite cannot use alerts_unread behind "? = 0 OR read IS NULL".
+    asked: list[tuple[str, Any]] = []
+    if app:
+        asked.append(("app = ?", app))
+    if after > 0:
+        asked.append(("id > ?", after))
+    if q:
+        asked.append(("found(?, title, body, app)", q))
     # Arrival polls walk immutable ids. Even a retry moving an unread alert to
     # a new sent time cannot move it across this boundary.
     order = "sent DESC, id DESC"
     if before is not None:
-        where += " AND id < ?"
-        args = (*args, before)
+        asked.append(("id < ?", before))
         order = "id DESC"
+    where = " AND ".join(["read IS NULL" if unread else "1", *(text for text, _ in asked)])
+    args = [value for _, value in asked]
     with db.tx() as c:
         c.execute("BEGIN")  # one moment for all three: an alert stored between them would be lost
         latest = c.execute("SELECT COALESCE(MAX(id), 0) FROM alerts").fetchone()[0]
         total = c.execute(f"SELECT COUNT(*) FROM alerts WHERE {where}", args).fetchone()[0]  # nosec
         rows = c.execute(
-            f"SELECT * FROM alerts WHERE {where}"  # nosec B608 - a constant
+            f"SELECT * FROM alerts WHERE {where}"  # nosec B608 - constants
             f" ORDER BY {order} LIMIT ? OFFSET ?",
             (*args, PER_PAGE, (page - 1) * PER_PAGE),
         ).fetchall()

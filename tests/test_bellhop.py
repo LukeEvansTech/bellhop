@@ -1,10 +1,11 @@
 """What Bellhop promises: nothing is lost, nothing is told twice, and read is read everywhere."""
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from bellhop import config
+from bellhop import config, store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mac" / "alerts.json"
 
@@ -310,3 +311,133 @@ def test_arrivals_walk_unread_ids_even_when_the_inbox_moves(app, estate, change)
 @pytest.mark.parametrize("before", [0, -1, 2**63, "bad"])
 def test_invalid_arrival_boundary(app, before):
     assert app.web.get(f"/api/v1/alerts?before={before}").status_code == 422
+
+
+@pytest.mark.parametrize("first, second", [(None, 0), (None, "unsaid"), (0, None)])
+def test_a_failed_mail_and_a_phone_alert_are_two_alerts(app, estate, first, second):
+    app.round()
+    for priority, tone in ((first, "bad"), (second, "ok")):
+        estate.alert("sleeper", "deal", priority=priority, tone=tone)
+        if priority == "unsaid":  # an app on an older fieldkit
+            del estate.sent["sleeper"][0]["priority"]
+        app.round()
+    got = app.get()["items"]
+    assert len(got) == 2 and len({a["id"] for a in got}) == 2
+    # the mail is history, whichever came first; the phone alert waits and may interrupt
+    newest_is_mail = second is None
+    assert [(a["read"], a["banner"]) for a in got] == [
+        (newest_is_mail, not newest_is_mail),
+        (not newest_is_mail, newest_is_mail),
+    ]
+    assert app.round() == 0
+
+
+def test_tries_on_both_channels_are_each_one_alert(app, estate):
+    app.round()
+    for tone in ("bad", "ok"):
+        estate.alert("sleeper", "deal", priority=0, tone=tone)
+        estate.alert("sleeper", "deal", priority=None, tone=tone)
+        app.round()
+    got = app.get()
+    assert [(a["id"], a["read"], a["tone"]) for a in got["items"]] == [
+        (2, True, "ok"),
+        (1, False, "ok"),
+    ]
+    assert got["latest"] == 2
+
+
+@pytest.mark.parametrize("link", [None, "https://shop.example/1"])
+def test_an_alert_read_before_its_retry_stays_read(app, estate, link):
+    app.round()
+    estate.alert("sleeper", "deal", tone="bad", link=link)
+    app.round()
+    app.web.post("/api/v1/alerts/1/read", json={"read": True})
+    estate.alert("sleeper", "deal", link=link)
+    app.round()
+    assert [(a["id"], a["read"], a["banner"]) for a in app.get()["items"]] == [(1, True, False)]
+
+
+@pytest.fixture
+def plans(app, monkeypatch):
+    """The plan of each statement the store runs, by asking SQLite again as it is run."""
+    whole, seen = app.db.tx, []
+
+    @contextmanager
+    def tx():
+        with whole() as c:
+            said = []
+            c.set_trace_callback(said.append)
+            try:
+                yield c
+            finally:
+                c.set_trace_callback(None)
+                for sql in said:
+                    if sql.lstrip().startswith("SELECT"):
+                        rows = c.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                        seen.append((sql, " / ".join(r["detail"] for r in rows)))
+
+    monkeypatch.setattr(app.db, "tx", tx)
+    return seen
+
+
+def fill(app, number, unread=0):
+    """A long history, all read but the last ``unread``."""
+    with app.db.tx() as c:
+        c.executemany(
+            "INSERT INTO alerts (app, their_id, sent, title, body, link, priority, read)"
+            " VALUES (?, ?, ?, ?, '', NULL, 0, ?)",
+            [
+                (
+                    ("sleeper", "okimono")[n % 2],
+                    n,
+                    f"2026-01-01T{n // 3600:02}:{n // 60 % 60:02}:{n % 60:02}Z",
+                    f"alert {n}",
+                    None if n > number - unread else "2026-01-02T00:00:00Z",
+                )
+                for n in range(1, number + 1)
+            ],
+        )
+
+
+def test_the_unread_count_does_not_walk_the_history(app, plans):
+    fill(app, 2000, unread=6)
+    plans.clear()
+    for more in ({}, {"app": "sleeper"}):
+        store.listed(app.db, unread=True, **more)
+    counts = [plan for sql, plan in plans if "COUNT(*)" in sql]
+    assert len(counts) == 2 and all("alerts_unread" in plan for plan in counts), counts
+
+
+def test_the_retry_lookup_goes_straight_to_the_same_words(app, estate, plans):
+    app.round()
+    fill(app, 2000)
+    plans.clear()
+    estate.alert("sleeper", "alert 7", link=None, id=5000)
+    app.round()
+    looked = [plan for sql, plan in plans if "failed FROM alerts" in sql]
+    assert len(looked) == 1 and "alerts_tried" in looked[0] and "TEMP B-TREE" not in looked[0]
+    assert "title=? AND link=? AND <expr>=?" in looked[0]
+
+
+@pytest.mark.parametrize("unread", [True, False])
+@pytest.mark.parametrize("app_", ["", "sleeper", "nosuch"])
+@pytest.mark.parametrize("q", ["", "alert 11"])
+@pytest.mark.parametrize("after, before", [(0, None), (-1, None), (40, None), (0, 90), (40, 118)])
+def test_every_mix_of_filters_finds_the_same_as_checking_each_alert(
+    app, unread, app_, q, after, before
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    fill(app, 120, unread=70)
+    want = [
+        r["id"]
+        for r in app.db.all("SELECT * FROM alerts ORDER BY id DESC")  # sent in the same order
+        if (r["read"] is None or not unread)
+        and app_ in ("", r["app"])
+        and all(word in r["title"] for word in q.split())
+        and after < r["id"] < (before or 1000)
+    ]
+    for page in (1, 2):
+        rows, total, latest = store.listed(
+            app.db, unread=unread, app=app_, q=q, after=after, page=page, before=before
+        )
+        assert [r["id"] for r in rows] == want[(page - 1) * 50 : page * 50]
+        assert (total, latest) == (len(want), 120)

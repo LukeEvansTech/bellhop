@@ -22,7 +22,7 @@ file holds what the code does not say.
 - **"Mark all" carries the newest ID on the screen.** What arrived since stays unread.
   The list itself holds that ID (`form="mark-all"`), because the button may refresh while the list waits.
 - **An app's second try is not a second alert.** `store.keep` moves the row it has, so its ID and
-  what is read stay and the Mac shows one banner.
+  what is read stay and the Mac shows one banner. A mail and a phone alert are never tries of each other.
 - **The server decides what interrupts** (`banner`). The Mac holds no rule of its own.
 - **An alert's text and link are another app's words**: escaped, and only `http(s)` links are kept.
 - **Nothing private in the repository.** No real hostnames, alerts or tokens; tests and the demo
