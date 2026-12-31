@@ -133,19 +133,19 @@ def create_app(  # pylint: disable=too-many-statements
         return RedirectResponse(pages.href(to, {"app": app, "q": q, "page": page}), 303)
 
     @app.post("/alerts/read", dependencies=ours)
-    def all_read(up_to: int = Form(lt=TOO_BIG), app: str = Form(""), to: Any = Depends(back)):
+    def all_read(up_to: int = Form(ge=0, lt=TOO_BIG), app: str = Form(""), to: Any = Depends(back)):
         store.mark_all(db, up_to, app)
         return to
 
     @app.post("/alerts/{number}/read", dependencies=ours)
     def one_read(
-        number: int = InPath(lt=TOO_BIG), read: bool = Form(True), to: Any = Depends(back)
+        number: int = InPath(ge=0, lt=TOO_BIG), read: bool = Form(True), to: Any = Depends(back)
     ):
         store.mark(db, number, read)
         return to
 
     @app.post("/alerts/{number}/open", dependencies=ours)
-    def opened(number: int = InPath(lt=TOO_BIG)):
+    def opened(number: int = InPath(ge=0, lt=TOO_BIG)):
         row = store.one(db, number)
         if row is None or not row["link"]:
             raise HTTPException(404)
@@ -158,7 +158,7 @@ def create_app(  # pylint: disable=too-many-statements
         unread: bool = False,
         app: str = "",
         q: str = "",
-        after: int = Query(0, lt=TOO_BIG),
+        after: int = Query(0, ge=0, lt=TOO_BIG),
         before: int | None = Query(None, gt=0, lt=TOO_BIG),
     ):
         number = 1 if before is not None else api.page_number(request)
@@ -183,11 +183,11 @@ def create_app(  # pylint: disable=too-many-statements
         }
 
     @app.post("/api/v1/alerts/read", dependencies=ours, status_code=204)
-    def api_all(up_to: int = Body(lt=TOO_BIG), app: str = Body("")) -> None:
+    def api_all(up_to: int = Body(ge=0, lt=TOO_BIG), app: str = Body("")) -> None:
         store.mark_all(db, up_to, app)
 
     @app.post("/api/v1/alerts/{number}/read", dependencies=ours, status_code=204)
-    def api_one(number: int = InPath(lt=TOO_BIG), read: bool = Body(embed=True)) -> None:
+    def api_one(number: int = InPath(ge=0, lt=TOO_BIG), read: bool = Body(embed=True)) -> None:
         if store.one(db, number) is None:
             raise api.Problem(404, "There is no such alert")
         store.mark(db, number, read)
