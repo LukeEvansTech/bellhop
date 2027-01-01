@@ -1,11 +1,14 @@
 """What Bellhop promises: nothing is lost, nothing is told twice, and read is read everywhere."""
 
 import json
+import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from bellhop import config, store
+from bellhop import collect, config, store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mac" / "alerts.json"
 
@@ -172,6 +175,82 @@ def test_one_token_serves_a_round_and_a_refusal_gets_a_new_one(app, estate):
     assert [m for m, *_ in estate.asked].count("POST") >= 2
 
 
+@pytest.mark.parametrize("life, renewed", [(3600, 3540), (None, 240), (60, 30)])
+def test_a_token_is_renewed_when_its_time_is_up(app, estate, monkeypatch, life, renewed):
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(collect, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    given = []
+
+    def request(method, url, **more):
+        if method != "POST":
+            return estate.request(method, url, **more)
+        given.append(f"t{len(given) + 1}")
+        answer = {"access_token": given[-1], **({"expires_in": life} if life else {})}
+        return SimpleNamespace(json=lambda: answer)
+
+    monkeypatch.setattr(collect.net, "request", request)
+
+    def carried():
+        estate.asked.clear()
+        app.round()
+        return {bearer for *_, bearer in estate.asked}
+
+    assert carried() == {"t1"}
+    clock.now += renewed - 1
+    assert carried() == {"t1"}
+    clock.now += 1  # no app has refused it: only the clock says so
+    assert carried() == {"t2"}
+    assert given == ["t1", "t2"]
+
+
+def test_the_collector_goes_on_after_a_round_that_fails(app, estate, monkeypatch, caplog):
+    waits = []
+
+    class Stop(threading.Event):
+        """Ends the loop at its third wait, without waiting."""
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 3:
+                self.set()
+            return self.is_set()
+
+    class Here:  # pylint: disable=too-few-public-methods
+        """A thread that runs where it is started, so the test has nothing to wait for."""
+
+        def __init__(self, *, target, **_):
+            self.start = target
+
+    # collect's own name for the module: the round's thread pool keeps the real one
+    monkeypatch.setattr(
+        collect, "threading", SimpleNamespace(Event=Stop, Thread=Here, Lock=threading.Lock)
+    )
+    keep, missed = store.keep, store.missed
+
+    def on_disk(write):
+        def tried(*args):
+            if len(waits) == 1:  # the second round
+                raise sqlite3.OperationalError("database or disk is full")
+            return write(*args)
+
+        return tried
+
+    monkeypatch.setattr(store, "keep", on_disk(keep))
+    monkeypatch.setattr(store, "missed", on_disk(missed))
+    answer = estate.request
+
+    def request(method, url, **more):
+        if len(waits) == 1 and not estate.sent["sleeper"]:
+            estate.alert("sleeper", "sent while the disk was full")
+        return answer(method, url, **more)
+
+    monkeypatch.setattr(collect.net, "request", request)
+    collect.start(app.db, app.s)
+    assert waits == [app.s.every] * 3
+    assert [r.message for r in caplog.records if r.levelname == "ERROR"] == ["round failed"]
+    assert titles(app.get("?unread=true")) == ["sent while the disk was full"]
+
+
 def test_an_app_whose_database_was_made_afresh_is_still_heard(app, estate):
     estate.alert("sleeper", "old")
     app.round()
@@ -282,6 +361,43 @@ def test_a_number_too_big_for_the_database_is_refused(app):
     assert app.web.post(f"/alerts/{big}/open").status_code == 422
     assert app.web.post("/api/v1/alerts/read", json={"up_to": big, "app": ""}).status_code == 422
     assert app.web.get(f"/api/v1/alerts?page={big}").status_code == 400
+
+
+NUMBERS = [
+    ("POST", "/alerts/read", lambda n: {"data": {"up_to": n}}),
+    ("POST", "/alerts/{n}/read", lambda n: {}),
+    ("POST", "/alerts/{n}/open", lambda n: {}),
+    ("GET", "/api/v1/alerts?after={n}", lambda n: {}),
+    ("POST", "/api/v1/alerts/read", lambda n: {"json": {"up_to": n}}),
+    ("POST", "/api/v1/alerts/{n}/read", lambda n: {"json": {"read": True}}),
+]
+
+
+@pytest.mark.parametrize("number", [-(10**30), -(2**63) - 1, -1, 2**63, 10**30])
+@pytest.mark.parametrize("method, path, sent", NUMBERS)
+def test_a_number_no_alert_can_have_is_refused(app, estate, method, path, sent, number):
+    app.round()
+    estate.alert("sleeper", "one")
+    app.round()
+    got = app.web.request(method, path.format(n=number), **sent(number))
+    assert got.status_code == 422
+    assert app.get()["unread"] == 1
+
+
+@pytest.mark.parametrize("number", [0, 2**63 - 1])
+@pytest.mark.parametrize("method, path, sent", NUMBERS)
+def test_the_first_and_last_number_in_range_are_taken(app, method, path, sent, number):
+    got = app.web.request(method, path.format(n=number), **sent(number))
+    assert got.status_code in (200, 204, 303, 404)
+
+
+def test_zero_marks_nothing_and_asks_for_everything(app, estate):
+    app.round()
+    estate.alert("sleeper", "one")
+    app.round()
+    assert app.web.post("/alerts/read", data={"up_to": 0}).status_code == 303
+    assert app.web.post("/api/v1/alerts/read", json={"up_to": 0}).status_code == 204
+    assert titles(app.get("?unread=true&after=0")) == ["one"]
 
 
 @pytest.mark.parametrize("change", ["insert", "read", "retry"])
